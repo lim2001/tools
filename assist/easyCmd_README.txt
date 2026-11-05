@@ -37,8 +37,14 @@ PageUp/PageDown 调取原生历史；Esc 保持原生 vi 行为。
 EASYCMD_MAX_HIST=10000
 EASYCMD_MAX_SHOW=20
 EASYCMD_DOUBLE_CLICK_MS=400  # 双击间隔毫秒数；0 禁用双击执行
+EASYCMD_COLOR_TEXT=fg=default  # 菜单正文色；可设为固定色，避免继承其他插件的颜色
 EASYCMD_COLOR_HOVER=bg=23,fg=255
 EASYCMD_COLOR_PREVIEW=fg=8
+黑底终端低亮度配色示例（正文和匹配字在选择前后保持相同颜色）：
+EASYCMD_COLOR_TEXT=fg=246
+EASYCMD_COLOR_MATCH=fg=71,bold
+EASYCMD_COLOR_HOVER=bg=235,fg=246
+EASYCMD_COLOR_HOVER_MATCH=fg=71,bold
 诊断命令：easyCmd-diag
 
 当前运行环境是 zsh，不能直接 source 到 Bash。

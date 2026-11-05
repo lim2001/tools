@@ -280,7 +280,7 @@ source $HOME/easyCmd.zsh
 '''
 
 
-def config(mode, extra=''):
+def config(mode, extra='', *, native_prompt=False):
     if mode == 'omz':
         start = f'''ZSH={shlex.quote(OMZ)}
 ZSH_CACHE_DIR=$HOME/cache
@@ -293,7 +293,7 @@ source $ZSH/oh-my-zsh.sh
 '''
     else:
         start = 'bindkey -' + ('v' if mode == 'vi' else 'e') + '\n'
-    return start + BASE + "\nPROMPT='hf> '\nRPROMPT=''\n" + extra
+    return start + BASE + ("\n" if native_prompt else "\nPROMPT='hf> '\nRPROMPT=''\n") + extra
 
 
 def probe(s):
@@ -474,7 +474,7 @@ for mode in (() if args.focused or args.mouse_only or args.history_only or args.
         print(('PASS' if result['pass'] else 'FAIL') + f' {mode} {cols}x24', flush=True)
 
 edge_results=[]
-def run(name, mode, extra, test, cols=100, rows=24, cpr=True):
+def run(name, mode, extra, test, cols=100, rows=24, cpr=True, native_prompt=False):
     if args.case and args.case not in name:
         return
     if args.async_only and not name.startswith('async:'):
@@ -495,7 +495,7 @@ def run(name, mode, extra, test, cols=100, rows=24, cpr=True):
         return
     if args.focused and not name.startswith(('native keys:', 'Enter selection:')):
         return
-    s=Session(config(mode,extra), cols=cols, rows=rows, plugin=PLUGIN, cpr=cpr)
+    s=Session(config(mode,extra,native_prompt=native_prompt), cols=cols, rows=rows, plugin=PLUGIN, cpr=cpr)
     try:
         detail=test(s)
         assert not re.search(rb'(command not found|read-only|bad pattern|parse error|maximum nested|incompatible keymap)', s.raw)
@@ -2184,6 +2184,130 @@ def async_fallback(s):
 
 run('async: missing system module keeps synchronous history functionality',
     'vi', ASYNC_PROBE+'\n_easyCmd_async_available=0\n', async_fallback)
+
+DIM_MENU = r'''
+EASYCMD_COLOR_TEXT=fg=246
+EASYCMD_COLOR_MATCH=fg=71,bold
+EASYCMD_COLOR_HOVER=bg=235,fg=246
+EASYCMD_COLOR_HOVER_MATCH=fg=71,bold
+_ec_gray_redraw() {
+  # Model an autosuggestion highlight extending over the old POSTDISPLAY menu.
+  region_highlight+=("${#BUFFER} 100000 fg=8")
+  _easyCmd_compose
+  _easyCmd_refresh_request
+  zle -R
+}
+zle -N _ec_gray_redraw
+bindkey -M main '^Xg' _ec_gray_redraw
+bindkey -M viins '^Xg' _ec_gray_redraw
+'''
+
+
+def dim_menu(s):
+    body, match, background = (FG_BG_256[n] for n in (246, 71, 235))
+
+    def palette(selected):
+        rows = listed(s)
+        assert len(rows) == 10, rows
+        result = []
+        for index, (y, text) in enumerate(rows, 1):
+            colors = [s.screen.buffer[y][x].fg for x in range(len(text))]
+            assert {c for c, ch in zip(colors, text) if ch != ' '} == {body, match}, (index, colors)
+            assert all(s.screen.buffer[y][x].bg == (background if index == selected else 'default')
+                       for x in range(s.cols-1)), 'stale or inconsistent selection background'
+            result.append(colors)
+        return result
+
+    s.send('record MANUAL', .005)
+    deadline = time.monotonic() + 3
+    while len(listed(s)) != 10:
+        assert time.monotonic() < deadline, 'menu did not appear'
+        s.read(.005)
+    first = palette(1)
+    s.snapshot('dim-first-appearance')
+    s.read(.4)  # Let autosuggestion/history callbacks finish.
+    assert palette(1) == first
+    s.send(b'\x18g', .2)
+    assert palette(1) == first, 'overlapping suggestion highlight changed menu brightness'
+    s.snapshot('dim-after-refresh')
+    for index, key in [(2, b'\x1b[B'), (3, b'\x1b[B'), (2, b'\x1b[A')]:
+        s.send(key, .08)
+        assert palette(index) == first, 'navigation changed text color'
+    assert probe(s) == 'record MANUAL'
+    s.send('X', .1)
+    assert probe(s) == 'record MANUALX' and not listed(s)
+    return {'text': body, 'match': match, 'background': background,
+            'checks': ['first appearance', 'idle callbacks', 'overlapping gray suggestion',
+                       'background history refresh', 'navigation', 'editing preserves real input']}
+
+
+for dim_cols in (80, 100):
+    run(f'menu colors: fixed dim text through redraws at {dim_cols} columns',
+        'omz', DIM_MENU, dim_menu, cols=dim_cols)
+
+NATIVE_PROMPT_MENU = DIM_MENU + r'''
+fc -p $HOME/native-prompt-history 100
+for n in {01..25}; do print -rs -- "cd dir-$n"; done
+mkdir -p dir-{01..25}
+# Inspect live POSTDISPLAY before the normal widget wrapper detaches the menu.
+_ec_live_menu_probe() {
+  print -r -- "$POSTDISPLAY" > $HOME/live-postdisplay
+  print -r -- "$BUFFER" > $HOME/live-buffer
+  print -rl -- "${region_highlight[@]}" > $HOME/live-highlights
+}
+zle -N easyCmd-test-live-menu _ec_live_menu_probe
+_ec_bind_live_menu_probe() { bindkey -M "$KEYMAP" '^X!' easyCmd-test-live-menu; }
+add-zle-hook-widget line-init _ec_bind_live_menu_probe
+'''
+
+
+def native_prompt_menu(s):
+    # Keep ys and vi-mode's actual right prompt. Its keymap hook synchronously
+    # runs reset-prompt; replacing RPROMPT with '' hid the duplicate-menu bug.
+    s.send('print -l -- filler-{01..30}\r', .3)
+
+    def one_menu(count, first=1):
+        rows = listed(s)
+        numbers = [int(text[:2]) for _, text in rows]
+        assert numbers == list(range(first, first+count)), ('duplicate/stale screen menu', numbers)
+        for y, text in rows:
+            assert {s.screen.buffer[y][x].fg for x, ch in enumerate(text) if ch != ' '} == {
+                FG_BG_256[246], FG_BG_256[71]}, ('menu brightness changed', text)
+        s.send(b'\x18!', .03)
+        post = (s.home/'live-postdisplay').read_text()
+        assert len(re.findall(r'(?m)^\d\d ', post)) == count, ('duplicate POSTDISPLAY menu', post)
+        highlights = (s.home/'live-highlights').read_text().splitlines()
+        owned = [entry for entry in highlights if 'memo=easyCmd' in entry]
+        assert len(owned) == len(set(owned)), 'redraw accumulated duplicate highlights'
+
+    for ch in 'cd ':
+        s.send(ch, .2)
+        one_menu(10)
+    s.read(.3)
+    one_menu(10)
+    s.snapshot('one-cd-menu-with-native-ys-and-vi-right-prompt')
+    assert (s.home/'live-buffer').read_text() == 'cd \n'
+    s.send(b'\x1b[B'*10, .15)
+    one_menu(min(20, s.rows-4))
+    s.send(b'\x07', .1)
+    assert not listed(s), 'dismissal left a menu behind'
+    assert probe(s) == 'cd '
+    s.send(b'\x03', .15)
+    assert not listed(s), 'Ctrl-C left old menu rows'
+    for ch in 'cd ':s.send(ch, .15)
+    one_menu(10)
+    s.send(b'\x1b', .2)
+    assert not listed(s), 'vi command mode left a menu behind'
+    s.send('i', .1)
+    one_menu(10)
+    return {'checks': ['actual ys prompt and vi-mode right prompt', 'paced cd input',
+                       'one menu in screen and live POSTDISPLAY', 'fixed dim text',
+                       'no duplicate highlights', 'expansion', 'Ctrl-G', 'Ctrl-C', 'Esc and insert mode']}
+
+
+for native_cols in (80, 100):
+    run(f'native prompt: one menu through vi-mode redraw at {native_cols} columns',
+        'omz', NATIVE_PROMPT_MENU, native_prompt_menu, cols=native_cols, rows=30, native_prompt=True)
 
 report = {
     'plugin': PLUGIN,

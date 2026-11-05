@@ -22,8 +22,8 @@
 # 完整历史缓存后台构建；就绪后原子更新，不改动正在编辑的文字和选中项。
 
 [[ -o interactive && -o zle ]] || return 0
-(( ${_EASYCMD_VERSION:-0} >= 28 )) && return 0
-typeset -g _EASYCMD_VERSION=28
+(( ${_EASYCMD_VERSION:-0} >= 30 )) && return 0
+typeset -g _EASYCMD_VERSION=30
 zmodload zsh/parameter
 zmodload zsh/zleparameter
 zmodload zsh/zselect
@@ -88,6 +88,7 @@ fi
 : ${EASYCMD_MAX_HIST:=10000}
 : ${EASYCMD_MAX_SHOW:=20}
 : ${EASYCMD_MIN_LEN:=1}
+: ${EASYCMD_COLOR_TEXT:=fg=default}
 : ${EASYCMD_COLOR_MATCH:=fg=green,bold}
 # 256 色深青底 #005f5f、浅色字 #eeeeee、浅绿匹配字 #afffaf。
 # 选中行两种文字的对比度分别为 6.46:1 / 6.33:1，避免绿字叠亮青底。
@@ -625,7 +626,8 @@ _easyCmd_compose() {
     row=${(mr:limit:)row}
     off=$(( ${#BUFFER} + ${#POSTDISPLAY} + ${#_easyCmd_suffix} + 1 ))
     _easyCmd_suffix+=$'\n'$row
-    colour=fg=default,bg=default
+    # 显式正文色可覆盖建议插件残留的灰字区域，避免菜单先亮后暗。
+    colour="$EASYCMD_COLOR_TEXT,bg=default"
     (( index == _easyCmd_hover )) && colour=$EASYCMD_COLOR_HOVER
     # 5.8 会把 memo 当成最后一个样式值的一部分；逗号先结束该值。
     region_highlight+=("$off $((off + ${#row})) $colour, memo=easyCmd")
@@ -1114,9 +1116,18 @@ _easyCmd_suggest_highlight() {
     POSTDISPLAY=${POSTDISPLAY%"$_easyCmd_retired_suffix"}
     [[ -n $_easyCmd_retired_preview && $POSTDISPLAY == "$_easyCmd_retired_preview" ]] && POSTDISPLAY=''
   fi
-  _easyCmd_original_suggest_highlight "$@"
   if (( _easyCmd_active && _easyCmd_busy != 1 )) && [[ $_easyCmd_base != vicmd && ( $KEYMAP == easyCmd-map-* || $KEYMAP == "$_easyCmd_base" ) ]]; then
+    # 仅在随后能重新合成列表时摘除；提示符重绘期间可能临时恢复旧 POSTDISPLAY。
+    _easyCmd_detach
+    _easyCmd_original_suggest_highlight "$@"
     _easyCmd_compose
+  else
+    _easyCmd_original_suggest_highlight "$@"
+    # vi-mode 在键表切换中同步重画提示符。此时保留菜单及其归属，
+    # 只把已有菜单颜色放到最后，避免灰字建议覆盖它，也不重复积累高亮。
+    if [[ -n $_easyCmd_suffix && $POSTDISPLAY == *"$_easyCmd_suffix" ]]; then
+      region_highlight=("${(@)region_highlight:|_easyCmd_highlights}" "${_easyCmd_highlights[@]}")
+    fi
   fi
   return 0
 }
