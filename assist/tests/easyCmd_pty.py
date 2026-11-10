@@ -2309,6 +2309,31 @@ for native_cols in (80, 100):
     run(f'native prompt: one menu through vi-mode redraw at {native_cols} columns',
         'omz', NATIVE_PROMPT_MENU, native_prompt_menu, cols=native_cols, rows=30, native_prompt=True)
 
+PROMPT_COUNTER = r'''
+VI_MODE_RESET_PROMPT_ON_MODE_CHANGE=true
+_ec_count_prompt() { print -r -- refresh >> $HOME/prompt-refreshes; }
+PROMPT='$(_ec_count_prompt)hf> '
+'''
+
+
+def prompt_work(s):
+    def count():
+        return len((s.home/'prompt-refreshes').read_text().splitlines())
+    before = count()
+    for key in ('r', 'e', 'c', '\x7f'):
+        s.send(key, .08)
+    assert probe(s) == 're'
+    assert count() == before, 'ordinary typing/backspace reran the whole prompt'
+    s.send(b'\x1b', .2)
+    assert count() > before, 'actual vi command-mode transition did not refresh'
+    before = count()
+    s.send('i', .1)
+    assert count() > before, 'actual insert-mode transition did not refresh'
+
+
+run('native prompt: edits skip redundant prompt work but real vi transitions refresh',
+    'omz', PROMPT_COUNTER, prompt_work)
+
 report = {
     'plugin': PLUGIN,
     'selection_palette': {'background': HOVER_BG, 'text': HOVER_FG, 'match': HOVER_MATCH,

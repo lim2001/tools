@@ -22,8 +22,8 @@
 # 完整历史缓存后台构建；就绪后原子更新，不改动正在编辑的文字和选中项。
 
 [[ -o interactive && -o zle ]] || return 0
-(( ${_EASYCMD_VERSION:-0} >= 30 )) && return 0
-typeset -g _EASYCMD_VERSION=30
+(( ${_EASYCMD_VERSION:-0} >= 32 )) && return 0
+typeset -g _EASYCMD_VERSION=32
 zmodload zsh/parameter
 zmodload zsh/zleparameter
 zmodload zsh/zselect
@@ -416,8 +416,8 @@ _easyCmd_score() {
 _easyCmd_build() {
   emulate -L zsh
   setopt extendedglob
-  local q=$1 cand pat text
-  local -i loose_checked=0 loose_count=0
+  local q=$1 cand pat text cls
+  local -i loose_count=0
   _easyCmd_result=()
   _easyCmd_qchr=() _easyCmd_qpat=() _easyCmd_toks=() _easyCmd_hits=()
   q=${${q##[[:space:]]#}%%[[:space:]]#}
@@ -434,33 +434,34 @@ _easyCmd_build() {
   for text in "${_easyCmd_qchr[@]}"; do _easyCmd_qpat+=("${(b)text}"); done
   _easyCmd_toks=(${=q})
   _easyCmd_wm_cand=$'\0'
-  pat="*${(j:*:)_easyCmd_qpat}*"
-  # 内置数组匹配在 C 层筛选，避免对每条历史执行 shell 分支。
-  # 连续子串也是子序列；预筛选不会漏掉原有的精确或模糊结果。
-  # 连续匹配必须先判断；长输入含大量重复字符时可避免子序列模式回溯。
-  local filter="(*${(b)q}*|${pat})"
-  local -a candidates=("${(@M)_easyCmd_cache:#${~filter}}")
+  # 每步只跳过非目标字符，取下一个命中位置；与 *a*b* 的子序列语义相同，
+  # 但重复字符不会产生大量回溯。字符类中只需转义反斜杠，其他字符保持原样。
+  pat=''
+  for text in "${_easyCmd_qchr[@]}"; do
+    cls=$text
+    [[ $text == '\' ]] && cls='\\'
+    pat+="[^${cls}]#${(b)text}"
+  done
+  pat+='*'
+  # 内置数组匹配在 C 层筛选，保留完整历史范围和最后使用顺序。
+  local -a candidates=("${(@M)_easyCmd_cache:#${~pat}}")
   if (( ${#_easyCmd_toks} > 1 || ${#q} == 1 )); then
     _easyCmd_result=("${candidates[@]}")
     return 0
   fi
-  for cand in "${candidates[@]}"; do
-    if [[ $cand == *"$q"* ]]; then
-      _easyCmd_result+=("$cand")
-    elif [[ $cand == ${~pat} ]]; then
-      if (( ${#_easyCmd_toks} > 1 )); then
-        # 保留原有缩写、多词子序列匹配，不再按类别或得分重排。
-        _easyCmd_result+=("$cand")
-      elif (( ${#q} >= EASYCMD_FUZZY_MIN_LEN &&
-              loose_count < EASYCMD_FUZZY_MAX && ++loose_checked <= EASYCMD_LOOSE_LIMIT )); then
-        # 单词的松散子序列仍需足够紧凑；预算只限制这一类的检查和数量。
-        _easyCmd_score "$cand" span-only || continue
-        (( _easyCmd_span <= ${#q} + EASYCMD_SPAN_SLACK )) || continue
-        _easyCmd_result+=("$cand")
-        (( ++loose_count ))
-      fi
-    fi
-  done
+  local exact_pat="*${(b)q}*"
+  local -a accepted=("${(@M)candidates:#${~exact_pat}}")
+  if (( ${#q} >= EASYCMD_FUZZY_MIN_LEN && EASYCMD_FUZZY_MAX > 0 && EASYCMD_LOOSE_LIMIT > 0 )); then
+    # 只遍历预算内的非连续候选；连续匹配不受这个预算限制。
+    local -a loose=("${(@)candidates:|accepted}")
+    for cand in "${(@)loose[1,EASYCMD_LOOSE_LIMIT]}"; do
+      _easyCmd_score "$cand" span-only || continue
+      (( _easyCmd_span <= ${#q} + EASYCMD_SPAN_SLACK )) || continue
+      accepted+=("$cand")
+      (( ++loose_count >= EASYCMD_FUZZY_MAX )) && break
+    done
+  fi
+  _easyCmd_result=("${(@)candidates:*accepted}")
   return 0
 }
 
@@ -469,6 +470,7 @@ typeset -g _easyCmd_retired_suffix=''
 typeset -g _easyCmd_preview=0 _easyCmd_preview_suffix='' _easyCmd_retired_preview=''
 typeset -g _easyCmd_saved_suggestion=''
 typeset -g _easyCmd_mouse_enabled=0 _easyCmd_mouse_pressed=0
+typeset -g _easyCmd_bridge_file='' _easyCmd_bridge_signature=''
 typeset -g _easyCmd_mouse_buffer='' _easyCmd_mouse_command=''
 typeset -g _easyCmd_mouse_first=0 _easyCmd_mouse_size=''
 typeset -gF _easyCmd_mouse_press_time=0 _easyCmd_click_time=0
@@ -632,7 +634,8 @@ _easyCmd_compose() {
     # 5.8 会把 memo 当成最后一个样式值的一部分；逗号先结束该值。
     region_highlight+=("$off $((off + ${#row})) $colour, memo=easyCmd")
     _easyCmd_hits=()
-    (( ${#_easyCmd_qchr} )) && _easyCmd_score "$_easyCmd_shown[i]"
+    # 绘制只需要命中位置；候选按时间排序，不重复计算已经不用的分数维度。
+    (( ${#_easyCmd_qchr} )) && _easyCmd_score "$_easyCmd_shown[i]" span-only
     colour=$EASYCMD_COLOR_MATCH
     (( index == _easyCmd_hover )) && colour=$hover_match
     run=0 end=0
@@ -672,6 +675,14 @@ _easyCmd_dispatch() {
   _easyCmd_call "${WIDGET#easyCmd-call:}" "$@"
 }
 
+# 私有键表与原键表代表相同的编辑模式；内部往返不应重新运行整份提示符。
+# 仅在这次 zle -K 期间抑制 OMZ vi-mode 的 reset-prompt；真实 Esc/i 模式切换
+# 仍在原生部件中发生，按用户原设置刷新。其他 keymap-select 钩子照常运行。
+_easyCmd_switch_map() {
+  local VI_MODE_RESET_PROMPT_ON_MODE_CHANGE=false
+  zle -K "$1"
+}
+
 _easyCmd_call() {
   _easyCmd_mouse_reset
   local original=$1 ret=0 ec_before_buffer=$BUFFER ec_before_cursor=$CURSOR
@@ -691,7 +702,7 @@ _easyCmd_call() {
      ${widgets[$original]-} == completion:* ]] && completion=1
   (( completion )) && _easyCmd_dismiss
   _easyCmd_busy=1
-  zle -K "$_easyCmd_base"
+  _easyCmd_switch_map "$_easyCmd_base"
   {
     _easyCmd_busy=2
     zle "$original" -w -- "$@"
@@ -713,7 +724,7 @@ _easyCmd_call() {
     fi
     if (( completion )); then _easyCmd_suppressed=$BUFFER; fi
     if [[ $KEYMAP == "$_easyCmd_base" ]] && (( _easyCmd_active )); then
-      zle -K "${_easyCmd_maps[$_easyCmd_base]}"
+      _easyCmd_switch_map "${_easyCmd_maps[$_easyCmd_base]}"
     fi
     _easyCmd_busy=0
     _easyCmd_select
@@ -802,8 +813,57 @@ _easyCmd_native_key() {
   _easyCmd_call "$original" "$@"
 }
 
-# 下拉出现即接管鼠标；收起、补全、vicmd、执行和 Ctrl-C 后释放。
+# Terminator 插件只转发菜单区域内的左键；不启用整窗鼠标上报。
+# 用用户私有运行目录交换已绘制行，插件同时校验屏幕内容和前台进程。
+_easyCmd_bridge_init() {
+  emulate -L zsh
+  setopt extendedglob
+  local uuid=${TERMINATOR_UUID#urn:uuid:}
+  _easyCmd_bridge_file=''
+  [[ -n $XDG_RUNTIME_DIR && $uuid == [a-fA-F0-9-]## && $TTY == /dev/pts/<-> ]] || return 0
+  zmodload -F zsh/files b:zf_mv b:zf_rm 2>/dev/null || return 0
+  _easyCmd_bridge_file="$XDG_RUNTIME_DIR/easycmd-mouse-v1/${uuid}-${TTY:t}"
+}
+
+_easyCmd_bridge_clear() {
+  [[ -n $_easyCmd_bridge_signature && -n $_easyCmd_bridge_file ]] || return 0
+  zf_rm -f -- "$_easyCmd_bridge_file.menu" 2>/dev/null
+  _easyCmd_bridge_signature=''
+  return 0
+}
+
+_easyCmd_bridge_publish() {
+  emulate -L zsh
+  setopt extendedglob
+  [[ -n $_easyCmd_bridge_file && -r $_easyCmd_bridge_file.ready ]] || return 1
+  local marker=$(<"$_easyCmd_bridge_file.ready")
+  local -a fields=(${=marker})
+  (( ${#fields} == 2 )) && [[ $fields[1] == <-> && $fields[2] == [a-f0-9]## ]] || return 1
+  kill -0 "$fields[1]" 2>/dev/null || return 1
+  local signature="$fields[2] $COLUMNS $LINES $_easyCmd_suffix"
+  [[ $signature == "$_easyCmd_bridge_signature" ]] && return 0
+  local temporary="$_easyCmd_bridge_file.menu.$sysparams[pid].tmp"
+  # 父目录由插件以 0700 创建；使用 zsh 内置写入和重命名，不为每个按键启动进程。
+  if printf '%s\0' 1 "$fields[2]" "$sysparams[pid]" "$COLUMNS" "$LINES" "${_easyCmd_suffix#$'\n'}" > "$temporary" &&
+      zf_mv -f -- "$temporary" "$_easyCmd_bridge_file.menu" 2>/dev/null; then
+    _easyCmd_bridge_signature=$signature
+    return 0
+  fi
+  zf_rm -f -- "$temporary" 2>/dev/null
+  return 1
+}
+
+# 有终端插件时由其进行区域分发；其他终端沿用标准 SGR 点击协议。
 _easyCmd_mouse_on() {
+  if _easyCmd_bridge_publish; then
+    (( _easyCmd_mouse_enabled == 1 )) && print -rn -- $'\e[?1000l\e[?1006l' > /dev/tty
+    _easyCmd_mouse_enabled=2
+    return 0
+  fi
+  if (( _easyCmd_mouse_enabled == 2 )); then
+    _easyCmd_bridge_clear
+    _easyCmd_mouse_enabled=0
+  fi
   (( _easyCmd_mouse_enabled )) && return 0
   [[ -n ${terminfo[cup]} ]] || return 0
   print -rn -- $'\e[?1000h\e[?1006h' > /dev/tty
@@ -819,8 +879,9 @@ _easyCmd_mouse_reset() {
 
 _easyCmd_mouse_off() {
   _easyCmd_mouse_reset
+  _easyCmd_bridge_clear
   (( _easyCmd_mouse_enabled )) || return 0
-  print -rn -- $'\e[?1000l\e[?1006l' > /dev/tty
+  (( _easyCmd_mouse_enabled == 1 )) && print -rn -- $'\e[?1000l\e[?1006l' > /dev/tty
   _easyCmd_mouse_enabled=0
 }
 
@@ -1048,6 +1109,7 @@ _easyCmd_make_map() {
 }
 
 _easyCmd_init() {
+  _easyCmd_bridge_init
   _easyCmd_preview=0
   _easyCmd_preview_suffix=''
   _easyCmd_retired_preview=''
@@ -1180,7 +1242,9 @@ _easyCmd_precmd() {
 }
 
 easyCmd-diag() {
+  local mouse=SGR
+  [[ -n $_easyCmd_bridge_file && -r $_easyCmd_bridge_file.ready ]] && mouse=Terminator-region
   print -r -- "easyCmd v$_EASYCMD_VERSION; zsh $ZSH_VERSION; ${COLUMNS}x${LINES}"
-  print -r -- "cached=${#_easyCmd_cache}; max_show=$EASYCMD_MAX_SHOW; renderer=ZLE; mouse=auto"
+  print -r -- "cached=${#_easyCmd_cache}; max_show=$EASYCMD_MAX_SHOW; renderer=ZLE; mouse=$mouse"
   print -r -- "history_limit=$EASYCMD_MAX_HIST; async=$_easyCmd_async_available; refreshing=$(( ${#_easyCmd_refresh_fd} > 0 ))"
 }
