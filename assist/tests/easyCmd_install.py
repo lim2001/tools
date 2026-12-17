@@ -187,15 +187,15 @@ def pty_start(p,interactive_install=False,legacy_options=False):
             assert time.monotonic()<deadline,bytes(raw)[-2000:]
             read(.05)
         read(.1)
-        assert probe()[1][1]=='32'
-        send('record DEMO');send(b'\x1b[B'*10)
+        assert probe()[1][1]=='39'
+        send('record DEMO');send(b'\x1b[B'*11)
         typed,state=probe()
         assert typed=='record DEMO' and state[0]=='11', (typed,state)
         assert state[3]==('5' if legacy_options else '20'),state
         if legacy_options:assert state[4]=='shl shh legacy-hidden',state
         send('-EDITED\r')
         assert (p/'executed').read_text()=='DEMO-EDITED\n'
-        send('record DEMO');send(b'\x1b[B\t')
+        send('record DEMO');send(b'\x1b[B\x1b[B\t')
         typed,state=probe()
         assert typed.startswith('record DEMO-') and state[3]=='0'
         assert (p/'executed').read_text()=='DEMO-EDITED\n'

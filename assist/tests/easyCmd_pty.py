@@ -310,7 +310,7 @@ def probe(s):
 
 
 def listed(s):
-    return [(y, line.rstrip()) for y, line in enumerate(s.screen.display) if re.match(r'^\d\d ', line)]
+    return [(y, line.rstrip()) for y, line in enumerate(s.screen.display) if re.match(r'^(?: [0-9]|[1-9]\d) ', line)]
 
 
 def clean(s, data):
@@ -353,6 +353,8 @@ def exercise(mode, cols):
         state = (s.home/'state').read_text().split()
         assert state[-2:] == [str(cols), '24'], state
         checks.append('pty and pyte dimensions agree; no first printable key lost')
+        assert not s.snapshot('unselected')['selected_rows']
+        s.send(b'\x1b[B', .12)
         check_hover(s, 1)
         before = listed(s)
         cursor = (s.screen.cursor.y, s.screen.cursor.x)
@@ -376,7 +378,7 @@ def exercise(mode, cols):
         assert all(s.screen.buffer[rows[1][0]][x].fg == 'green' for x in range(3,9))
         checks.append('matching characters green')
         executed = rows[2][1][3:].removeprefix('record ') + '\n'
-        s.send(b'\x1b[B\x1b[B\r')
+        s.send(b'\x1b[B'*2 + b'\r')
         assert (s.home/'executed').read_text() == executed, (s.home/'executed').read_text()
         assert not listed(s) and not s.snapshot('entered')['selected_rows']
         checks.append('Enter after explicit selection fills and executes selected item exactly once')
@@ -385,15 +387,15 @@ def exercise(mode, cols):
         assert (s.home/'executed').read_text() == executed
         assert not listed(s)
         checks.append('Enter without selection still executes typed BUFFER')
-        for key, idx in [(b'\t',2),(b'\x1b[C',2),(b'\x1bOC',2)]+[(b'\x1b'+str(n).encode(),n) for n in range(1,10)]:
+        for key, idx in [(b'\t',2),(b'\x1b[C',2),(b'\x1bOC',2)]:
             clean(s, 'record MANUAL')
             expected = listed(s)[idx-1][1][3:]
-            s.send(b'\x1b[B', .08)
+            s.send(b'\x1b[B'*2, .08)
             s.send(key, .12)
             assert probe(s) == expected, (key, expected, (s.home/'buffer').read_text())
             assert not listed(s)
             assert (s.home/'executed').read_text() == executed
-        checks.append('Tab/right/Alt-1..9 fill exact full item, cursor at end, never execute')
+        checks.append('Tab/right fill exact full item, cursor at end, never execute')
         clean(s, 'echo')
         s.send(b'\x07')
         assert probe(s) == 'echo' and not listed(s)
@@ -434,7 +436,7 @@ def exercise(mode, cols):
         clean(s, 'echo aVeryLong')
         assert len(listed(s)) == 1
         assert listed(s)[0][1].endswith('…')
-        s.send(b'\x1b1')
+        s.send(b'\x1b[B\t')
         assert len(probe(s)) > cols
         checks.append('long candidate clipped by cells; acceptance keeps complete command')
         if mode != 'emacs':
@@ -450,8 +452,8 @@ def exercise(mode, cols):
         for keymap in ('main','viins','vicmd'):
             assert (s.home/(keymap+'.before')).read_bytes() == (s.home/(keymap+'.after')).read_bytes(), keymap
         checks.append('main/viins/vicmd bindings byte-for-byte unchanged')
-        clean(s, 'record MANUAL\x1b[B\t')
-        assert probe(s).startswith('record MANUAL-')
+        clean(s, 'record MANUA\x1b[B\t')
+        assert probe(s).startswith('record MANUAL')
         assert (s.home/'executed').read_text() == executed
         checks.append('burst input + arrow + Tab uses current query')
         assert b'\x1b[6n' not in s.raw and b'\x1b[?6n' not in s.raw
@@ -516,13 +518,14 @@ def fifteen(s):
     s.send('record MANUAL');assert len(listed(s))==10
     s.send(b'\x1b[A');assert s.snapshot('top-stop')['selected_rows']==[listed(s)[0][0]]
     s.send(b'\x1b[B'*20)
-    assert len(listed(s))==15 and listed(s)[-1][1].startswith('15 ')
+    assert len(listed(s))==15 and listed(s)[-1][1].startswith('14 ')
     assert probe(s)=='record MANUAL'
     assert s.snapshot('bottom-stop')['selected_rows']==[listed(s)[-1][0]]
 run('15 results start with ten, expand to configured limit, and stop at ends','omz','EASYCMD_MAX_SHOW=15\n',fifteen)
 
 def resize(s):
     s.send('record MANUAL');assert len(listed(s))==10
+    s.send(b'\x1b[B')
     for cols,rows in ((80,24),(40,12),(25,8),(100,24)):
         s.resize(cols,rows)
         s.send(b'\x1b[B')
@@ -575,16 +578,16 @@ run('syntax green command and grey suggestion alongside list','omz','',syntax)
 
 def burst_enter(s):
     s.send('record MANUAL\x1b[B\x1b[B\r')
-    assert (s.home/'executed').read_text()=='MANUAL-13\n'
+    assert (s.home/'executed').read_text()=='MANUAL-14\n'
     assert not listed(s)
 run('burst query + two arrows + Enter','omz','',burst_enter)
 
 def special(s):
     s.send('echo *');rows=listed(s)
     assert len(rows)==1 and 'literal*star' in rows[0][1],rows
-    s.send(b'\x1b1');assert probe(s)=='echo literal*star'
+    s.send(b'\x1b0');assert b'no matches found: literal*star' in s.raw and probe(s)==''
     clean(s,'echo percent');assert '100%' in listed(s)[0][1]
-    s.send(b'\x1b1');assert probe(s)=='echo percent100%'
+    s.send(b'\x1b0');assert b'\rpercent100%\r\n' in s.raw and probe(s)==''
 run('literal glob and percent','vi',"print -s -- 'echo literal*star'\nprint -s -- 'echo percent100%'\n",special)
 
 def macro(s):
@@ -714,7 +717,7 @@ def explicit_selection(s):
         clean(s,query)
         expected=listed(s)[2][1][3:]
         assert expected==query+'-medium' and expected!=grey
-        s.send(b'\x1b[B'*2)
+        s.send(b'\x1b[B'*3)
         s.send(key)
         assert probe(s)==expected
         assert not listed(s) and not (s.home/'executed').exists()
@@ -737,10 +740,10 @@ def explicit_selection(s):
     s.send(b'\t')
     assert probe(s)==grey
     clean(s,query)
-    s.send(b'\x1b1')
-    assert probe(s)=='record --new PRIORITY'
-    assert not (s.home/'executed').exists()
-run('native keys: explicit selection, cursor movement, edit, dismissal and Alt-1',
+    s.send(b'\x1b0')
+    assert probe(s)=='' and not listed(s)
+    assert (s.home/'executed').read_text()=='--new PRIORITY\n'
+run('native keys: explicit selection, cursor movement, edit, dismissal and Alt-0',
     'omz',NATIVE_HISTORY+NATIVE_TAB,explicit_selection)
 
 CD_HISTORY = r'''
@@ -760,10 +763,10 @@ bindkey -L -M main > $HOME/main.before
 def cd_selected(s, enter=b'\r'):
     s.send('cd disk')
     rows=listed(s)
-    assert len(rows)==10 and rows[8][1]=='09 cd disk/rk3588',rows
-    s.send(b'\x1b[B'*8)
+    assert len(rows)==10 and rows[8][1]==' 8 cd disk/rk3588',rows
+    s.send(b'\x1b[B'*9)
     assert probe(s)=='cd disk'  # Keep the typed prefix until explicitly accepted.
-    selected=s.snapshot('selected-item-09')
+    selected=s.snapshot('selected-item-8')
     assert selected['selected_rows']==[rows[8][0]],selected
     s.send(enter,.3)
     expected=str(s.home/'completion/disk/rk3588')
@@ -778,10 +781,54 @@ def cd_selected(s, enter=b'\r'):
             'cwd':actual[0],'original_enter_calls':1,'enter_bytes':enter.hex()}
 
 for cols in (80,100):
-    run(f'Enter selection: cd disk item 09 executes rk3588 at {cols} columns',
+    run(f'Enter selection: cd disk item 8 executes rk3588 at {cols} columns',
         'omz',CD_HISTORY,cd_selected,cols=cols)
 run('Enter selection: Ctrl-J preserves original accept widget',
     'omz',CD_HISTORY,lambda s:cd_selected(s,b'\n'))
+
+def cd_initial_selection(s, use_down):
+    s.send('cd di')
+    rows = listed(s)
+    assert rows[0][1] == ' 0 cd disk', rows
+    assert not s.snapshot('cd-di-unselected')['selected_rows']
+    if use_down:
+        s.send(b'\x1b[B')
+        assert s.snapshot('cd-di-selected')['selected_rows'] == [rows[0][0]]
+        assert probe(s) == 'cd di'
+    s.send(b'\r')
+    expected = 'cd disk' if use_down else 'cd di'
+    assert (s.home/'accepted-commands').read_text() == expected + '\n'
+    assert (s.home/'directories').exists() == use_down
+
+
+for use_down in (False, True):
+    run(f'Enter selection: cd di with Down={use_down}',
+        'omz', CD_HISTORY+"\nprint -s -- 'cd disk'\n", lambda s: cd_initial_selection(s, use_down))
+
+
+def alt_numbers(s):
+    for rank in range(10):
+        clean(s, 'record MANUAL')
+        rows = listed(s)
+        assert [line[:3] for _, line in rows] == [f'{n:2d} ' for n in range(10)]
+        command = rows[rank][1][3:]
+        s.send(b'\x1b'+str(rank).encode())
+        target = s.home/'executed'
+        assert target.read_text() == command.removeprefix('record ') + '\n'
+        assert probe(s) == '' and not listed(s)
+        target.unlink()
+    clean(s, 'record MANUAL-01')
+    assert len(listed(s)) == 1
+    s.send(b'\x1b9')
+    assert probe(s) == 'record MANUAL-01'
+    s.send('2')
+    assert probe(s) == 'record MANUAL-012'
+    assert not (s.home/'executed').exists()
+
+
+run('Enter selection: Alt-0 through Alt-9 execute aligned visible rows once',
+    'omz', '', alt_numbers)
+
 
 def enter_without_selection(s):
     executed=''
@@ -809,7 +856,7 @@ def mouse_rows(s, query='record MANUAL'):
     assert rows and 1000 << 5 in s.screen.mode and 1006 << 5 in s.screen.mode
     assert b'\x1b[?1049h' not in s.raw, 'must use the existing dropdown, no separate panel'
     if s.xterm:
-        actual=[(y,line.rstrip()) for y,line in enumerate(s.xterm.state['lines']) if re.match(r'^\d\d ',line)]
+        actual=[(y,line.rstrip()) for y,line in enumerate(s.xterm.state['lines']) if re.match(r'^(?: [0-9]|[1-9]\d) ',line)]
         assert actual==rows,(actual,rows)
         assert s.xterm.state['mouse']=='vt200'
     return rows
@@ -837,7 +884,7 @@ def mouse_filled(s, command, entries=None):
 def mouse_cd(s):
     rows=mouse_rows(s, 'cd disk')
     y=rows[8][0]+1
-    assert rows[8][1]=='09 cd disk/rk3588'
+    assert rows[8][1]==' 8 cd disk/rk3588'
     before=s.snapshot('direct-click-before')
     caret=before['cursor']
     painted=s.mouse(y=y)
@@ -875,15 +922,15 @@ def mouse_cd(s):
     assert probe(s)==''
     assert (s.home/'accepted-commands').read_text()=='cd disk/rk3588\n'
     s.snapshot('direct-click-executed')
-    return {'automatic_mouse':True,'item_09_screen_row':y,'executed':'cd disk/rk3588',
+    return {'automatic_mouse':True,'item_8_screen_row':y,'executed':'cd disk/rk3588',
             'click_only_filled':True,'clicks':[9,2,9],'candidates_kept':True,
             'original_enter_calls_after_Enter':1,'terminal_replies':s.replies}
 
 for mode, cols, prior in (('vi',80,0),('emacs',100,6),('omz',80,40),('omz',100,0)):
     extra=CD_HISTORY
     if prior: extra+=f'for n in {{1..{prior}}}; do print -r -- prior-output; done\n'
-    run(f'mouse: click fills item 09, Enter executes, {mode}, {cols} columns, {prior} prior lines',mode,extra,mouse_cd,cols=cols)
-run('mouse: click fills item 09 with multiline colored Chinese prompt','omz',CD_HISTORY+r'''
+    run(f'mouse: click fills item 8, Enter executes, {mode}, {cols} columns, {prior} prior lines',mode,extra,mouse_cd,cols=cols)
+run('mouse: click fills item 8 with multiline colored Chinese prompt','omz',CD_HISTORY+r'''
 PROMPT=$'%F{blue}中文提示符：第一行%f\n%F{green}第二行%f > '
 RPROMPT='%F{yellow}右侧%f'
 ''',mouse_cd,cols=80)
@@ -920,7 +967,7 @@ def mouse_resize(s):
         assert probe(s)=='record MANUAL'
         assert (s.home/'state').read_text().split()[-2:]==[str(cols),str(rows)]
         assert not (s.home/'executed').exists()
-        assert len(s.snapshot(f'auto-resize-{cols}-{rows}')['selected_rows'])==1
+        assert not s.snapshot(f'auto-resize-{cols}-{rows}')['selected_rows']
     entries=listed(s)
     y=entries[2][0]+1
     expected=entries[2][1][3:].removeprefix('record ')
@@ -1182,7 +1229,7 @@ def double_cd(s):
     s.snapshot('double-executed-once')
     return {'command':'cd disk/rk3588','original_enter_calls':1,'first_click_kept_menu':True}
 for mode,cols in (('vi',80),('emacs',100),('omz',80),('omz',100)):
-    run(f'mouse: double click item 09 executes through original Enter exactly once, {mode}, {cols}',
+    run(f'mouse: double click item 8 executes through original Enter exactly once, {mode}, {cols}',
         mode,CD_HISTORY,double_cd,cols=cols)
 
 DOUBLE_HISTORY="fc -p $HOME/double-history 100\nprint -s -- 'record CLICK'\n"
@@ -1280,9 +1327,9 @@ run('mouse: double works in empty-input recent history menu','omz',DOUBLE_HISTOR
 
 def double_scrolled(s):
     s.send('record DOUBLE')
-    s.send(b'\x1b[B'*24)
+    s.send(b'\x1b[B'*25)
     entries=listed(s)
-    assert len(entries)==20 and entries[0][1].startswith('06 '),entries
+    assert len(entries)==20 and entries[0][1].startswith(' 5 '),entries
     y=entries[4][0]+1
     command=entries[4][1][3:]
     click_fast(s,y);click_fast(s,y)
@@ -1353,6 +1400,37 @@ for mode in ('vi', 'emacs', 'omz'):
     for cols in (80, 100):
         run(f'history keys: empty arrows show recent history, {mode}, {cols} columns',
             mode, RECENT_HISTORY, recent_menu, cols=cols)
+
+def recent_right(s):
+    for key in (b'\x1b[C', b'\x1bOC'):
+        clean(s, '')
+        s.send(key)
+        recent_selected(s, 1)
+        assert probe(s) == ''
+        row = s.screen.cursor.y
+        assert s.screen.display[row].rstrip() == 'hf> ' + RECENT_COMMANDS[-1]
+        assert s.screen.cursor.x == len('hf> ')
+        assert s.screen.buffer[row][s.screen.cursor.x].fg in ('brightblack', '808080')
+        s.send(b'\x07')
+        assert probe(s) == '' and not listed(s)
+        s.send(key)
+        recent_selected(s, 1)
+        s.send(key)
+        assert probe(s) == RECENT_COMMANDS[-1] and not listed(s)
+        assert not (s.home/'executed').exists()
+    clean(s, '')
+    s.send(b'\x1b[C')
+    s.send('X')
+    assert probe(s) == 'X' and not listed(s)
+    return {'checks': ['CSI and SS3 Right preview the newest history on empty input',
+                       'Ctrl-G allows reopening', 'second Right fills without execution',
+                       'typing starts from the empty buffer']}
+
+
+for mode in ('vi', 'emacs', 'omz'):
+    run(f'history keys: empty Right opens recent history, {mode}',
+        mode, RECENT_HISTORY, recent_right)
+
 
 def recent_transitions(s):
     s.send(b'\x1b[A')
@@ -1455,7 +1533,7 @@ run('history keys: PageUp/PageDown close pinned mouse menu and restore the input
     'omz', RECENT_HISTORY, recent_pages_after_mouse)
 
 def recent_empty(s):
-    for key in (b'\x1b[A', b'\x1b[B', b'\x1bOA', b'\x1bOB', b'\x1b[5~', b'\x1b[6~'):
+    for key in (b'\x1b[A', b'\x1b[B', b'\x1bOA', b'\x1bOB', b'\x1b[C', b'\x1bOC', b'\x1b[5~', b'\x1b[6~'):
         s.send(key)
         assert probe(s) == '' and not listed(s)
         mouse_closed(s)
@@ -1463,7 +1541,7 @@ run('history keys: empty history leaves empty input and no menu',
     'omz', 'fc -p $HOME/no-history 100\n', recent_empty)
 
 def recent_disabled(s):
-    for key in (b'\x1b[A', b'\x1b[B'):
+    for key in (b'\x1b[A', b'\x1b[B', b'\x1b[C'):
         s.send(key)
         assert probe(s) == '' and not listed(s)
         mouse_closed(s)
@@ -1487,8 +1565,8 @@ def scroll_state(s, index, first, commands=SCROLL_COMMANDS, fuzzy=False, committ
     rows = listed(s)
     expected = list(reversed(commands))
     assert len(rows) == 20, rows
-    assert [int(line.split(' ', 1)[0]) for _, line in rows] == list(range(first, first+20)), rows
-    assert [line.split(' ', 1)[1] for _, line in rows] == expected[first-1:first+19], rows
+    assert [int(line[:2]) for _, line in rows] == list(range(first-1, first+19)), rows
+    assert [line[3:] for _, line in rows] == expected[first-1:first+19], rows
     actual = expected[index-1] if committed else ('record SCROLL' if fuzzy else '')
     assert probe(s) == actual
     y = rows[index-first][0]
@@ -1510,7 +1588,7 @@ def scroll_fuzzy(s):
     assert probe(s) == 'record SCROLL'
     original = listed(s)
     s.send(b'\x1b[B'*11)
-    scroll_state(s, 12, 1, fuzzy=True)
+    scroll_state(s, 11, 1, fuzzy=True)
     # Preview does not replace the original query or reduce its candidates.
     assert listed(s)[:10] == original
     s.send(b'\x1b[B'*30)
@@ -1533,12 +1611,13 @@ def scroll_mouse_alt(s):
         scroll_state(s, relative, 1, committed=True)
         assert listed(s) == entries
         assert not (s.home/'executed').exists()
-    s.send(b'\x1b1')
-    assert probe(s) == SCROLL_COMMANDS[-1] and not listed(s)
-    assert not (s.home/'executed').exists()
-    s.send(b'\r')
-    assert (s.home/'executed').read_text() == 'SCROLL-35\n'
-run('scroll: mouse reselects visible commands and Alt-1 fills first visible row',
+    s.send(b'\x1b[B'*19)
+    rows = listed(s)
+    assert len(rows) == 20 and rows[0][1].startswith(' 1 '), rows
+    s.send(b'\x1b0')
+    assert probe(s) == '' and not listed(s)
+    assert (s.home/'executed').read_text() == rows[0][1][3:].removeprefix('record ') + '\n'
+run('scroll: mouse reselects visible commands and Alt-0 executes first visible row',
     'omz', SCROLL_HISTORY, scroll_mouse_alt)
 
 def scroll_history_keys(s):
@@ -1560,7 +1639,7 @@ run('scroll: Ctrl-G clears preview, PageUp/PageDown still navigate native histor
 def scroll_beyond_ranking_budget(s):
     commands = [f'record SCROLL-{n:02d}' for n in range(1, 91)]
     s.send('record SCROLL')
-    s.send(b'\x1b[B'*84)
+    s.send(b'\x1b[B'*85)
     scroll_state(s, 85, 66, commands, fuzzy=True)
     assert not (s.home/'executed').exists()
 run('scroll: fuzzy results continue beyond the scoring batch without losing matches',
@@ -1579,7 +1658,7 @@ def scroll_long(s):
     s.send(b'\x1b[B'*11)
     assert probe(s) == ''
     assert s.screen.display[s.screen.cursor.y].rstrip()=='hf> record SCROLL-25'
-    assert [int(line.split(' ',1)[0]) for _,line in listed(s)] == list(range(8,13))
+    assert [int(line[:2]) for _,line in listed(s)] == list(range(7,12))
     assert s.snapshot('short-after-long')['selected_rows'] == [listed(s)[-1][0]]
     assert not (s.home/'executed').exists()
     s.send(b'\x03')
@@ -1601,7 +1680,7 @@ def ghost(s, command, typed='', cursor=None):
 def preview_state(s, index, first, count, typed=''):
     rows = listed(s)
     assert len(rows) == count, rows
-    assert [int(line.split(' ',1)[0]) for _,line in rows] == list(range(first,first+count))
+    assert [int(line[:2]) for _,line in rows] == list(range(first-1,first+count-1))
     assert [line[3:] for _,line in rows] == list(reversed(SCROLL_COMMANDS))[first-1:first+count-1]
     ghost(s,SCROLL_COMMANDS[-index],typed)
     y = rows[index-first][0]
@@ -1644,12 +1723,12 @@ run('preview: expanding at the terminal bottom preserves a usable gray input lin
 def preview_fuzzy(s):
     s.send('SCROLL')  # Substring queries stay editable beside a separate gray preview.
     assert probe(s)=='SCROLL'
-    s.send(b'\x1b[B'*10)
+    s.send(b'\x1b[B'*11)
     preview_state(s,11,1,20,typed='SCROLL')
     assert s.screen.buffer[listed(s)[0][0]][10].fg=='green'
     s.send('-')
     assert probe(s)=='SCROLL-' and len(listed(s))==10
-    assert [int(line.split(' ',1)[0]) for _,line in listed(s)]==list(range(1,11))
+    assert [int(line[:2]) for _,line in listed(s)]==list(range(10))
     s.send(b'\x15record SCROLL')
     assert probe(s)=='record SCROLL'
     assert s.screen.buffer[s.screen.cursor.y][4].fg=='green', 'syntax color was replaced by stale preview gray'
@@ -1723,7 +1802,7 @@ def preview_short_terminal(s):
     s.send(b'\x1b[B'*21)
     rows=listed(s)
     assert 0<len(rows)<=s.rows-4
-    assert rows[-1][1].startswith('21 ')
+    assert rows[-1][1].startswith('20 ')
     ghost(s,SCROLL_COMMANDS[-21])
     assert s.snapshot('short-terminal-preview')['selected_rows']==[rows[-1][0]]
 run('preview: short terminals fit the available height instead of overflowing twenty rows',
@@ -1734,7 +1813,7 @@ def preserve_typed(s):
     query='record SCROLL'
     s.send(query)
     original=listed(s)
-    for key,index in ((b'\x1b[B',2),(b'\x1b[B',3),(b'\x1b[A',2),(b'\x1bOA',1),(b'\x1bOB',2)):
+    for key,index in ((b'\x1b[B',1),(b'\x1b[B',2),(b'\x1b[B',3),(b'\x1b[A',2),(b'\x1bOA',1),(b'\x1bOB',2)):
         s.send(key)
         ghost(s,SCROLL_COMMANDS[-index],query)
         assert listed(s)==original
@@ -1761,7 +1840,7 @@ for mode in ('vi','emacs','omz'):
 
 def preserve_cd(s):
     s.send('cd disk')
-    s.send(b'\x1b[B'*8)
+    s.send(b'\x1b[B'*9)
     ghost(s,'cd disk/rk3588','cd disk')
     s.snapshot('cd-disk-original-prefix')
     s.send('/rk')
@@ -1775,7 +1854,7 @@ def preserve_cd(s):
     assert (s.home/'accepted-commands').read_text()=='cd disk/rk3588\n'
     assert (s.home/'accept-widget').read_text()=='cd disk/rk3588\n'
 for cols in (80,100):
-    run(f'preview: preserve cd disk while browsing item 09 then typing /rk, {cols} columns',
+    run(f'preview: preserve cd disk while browsing item 8 then typing /rk, {cols} columns',
         'omz',CD_HISTORY,preserve_cd,cols=cols)
 
 def preserve_edit_cursor(s):
@@ -1783,7 +1862,7 @@ def preserve_edit_cursor(s):
     s.send(query)
     s.send(b'\x1b[D'*3)
     s.send(b'\x1b[B')
-    ghost(s,SCROLL_COMMANDS[-2],query,cursor=len(query)-3)
+    ghost(s,SCROLL_COMMANDS[-1],query,cursor=len(query)-3)
     s.send('X')
     assert probe(s)=='record SCRXOLL'
     # Bracketed paste is applied to the preserved buffer, never to the candidate.
@@ -1820,6 +1899,12 @@ def preserve_gray_acceptance(s):
     for seq in (b'\x1b[B\x07',b'\x1b[B\x1b[D\x1b[C',b'\x1b[BX\x7f'):
         clean(s,query)
         s.send(seq)
+        row, column = s.screen.cursor.y, s.screen.cursor.x
+        if seq.endswith(b'\x07'):
+            suffix = grey[len(query):]
+            assert s.screen.display[row][column:column+len(suffix)] == suffix
+            assert all(s.screen.buffer[row][x].fg in ('brightblack', '808080')
+                       for x in range(column, column+len(suffix))), 'dismissal lost native gray styling'
         assert probe(s)==query
         s.send(b'\t')
         assert probe(s)==grey, 'native suggestion must not be replaced by the hovered item'
@@ -1827,9 +1912,28 @@ def preserve_gray_acceptance(s):
 run('preview: preserve native gray suggestion acceptance after dismissal or editing',
     'omz',NATIVE_HISTORY+NATIVE_TAB,preserve_gray_acceptance)
 
+def clear_directory_suffix(s):
+    s.send('cd di')
+    assert 'cd disk/rk3588' in s.screen.display[s.screen.cursor.y]
+    assert listed(s)
+    # The final deletion still sees another key waiting in the input queue.
+    s.send(b'\x7f'*6)
+    assert not listed(s)
+    assert s.screen.display[s.screen.cursor.y].rstrip() == 'hf>'
+    assert probe(s) == ''
+    s.send(b'\x1b[C')
+    assert listed(s)[0][1] == ' 0 cd disk/rk3588'
+    assert s.screen.display[s.screen.cursor.y].rstrip() == 'hf> cd disk/rk3588'
+    assert probe(s) == ''
+
+
+run('preview: queued backspaces clear a stale directory suggestion on empty input',
+    'omz', "mkdir -p disk/rk3588\nprint -rs -- 'cd disk/rk3588'\n", clear_directory_suffix)
+
+
 def preserve_mouse(s):
     s.send('record SCROLL')
-    s.send(b'\x1b[B'*10)
+    s.send(b'\x1b[B'*11)
     preview_state(s,11,1,20,typed='record SCROLL')
     rows=listed(s)
     for idx in (15,5):
@@ -2187,9 +2291,9 @@ run('async: missing system module keeps synchronous history functionality',
 
 DIM_MENU = r'''
 EASYCMD_COLOR_TEXT=fg=246
-EASYCMD_COLOR_MATCH=fg=71,bold
+EASYCMD_COLOR_MATCH=fg=#5f9f5f
 EASYCMD_COLOR_HOVER=bg=235,fg=246
-EASYCMD_COLOR_HOVER_MATCH=fg=71,bold
+EASYCMD_COLOR_HOVER_MATCH=fg=#5f9f5f
 _ec_gray_redraw() {
   # Model an autosuggestion highlight extending over the old POSTDISPLAY menu.
   region_highlight+=("${#BUFFER} 100000 fg=8")
@@ -2204,7 +2308,7 @@ bindkey -M viins '^Xg' _ec_gray_redraw
 
 
 def dim_menu(s):
-    body, match, background = (FG_BG_256[n] for n in (246, 71, 235))
+    body, match, background = FG_BG_256[246], '5f9f5f', FG_BG_256[235]
 
     def palette(selected):
         rows = listed(s)
@@ -2223,14 +2327,14 @@ def dim_menu(s):
     while len(listed(s)) != 10:
         assert time.monotonic() < deadline, 'menu did not appear'
         s.read(.005)
-    first = palette(1)
+    first = palette(0)
     s.snapshot('dim-first-appearance')
     s.read(.4)  # Let autosuggestion/history callbacks finish.
-    assert palette(1) == first
+    assert palette(0) == first
     s.send(b'\x18g', .2)
-    assert palette(1) == first, 'overlapping suggestion highlight changed menu brightness'
+    assert palette(0) == first, 'overlapping suggestion highlight changed menu brightness'
     s.snapshot('dim-after-refresh')
-    for index, key in [(2, b'\x1b[B'), (3, b'\x1b[B'), (2, b'\x1b[A')]:
+    for index, key in [(1, b'\x1b[B'), (2, b'\x1b[B'), (1, b'\x1b[A')]:
         s.send(key, .08)
         assert palette(index) == first, 'navigation changed text color'
     assert probe(s) == 'record MANUAL'
@@ -2266,16 +2370,16 @@ def native_prompt_menu(s):
     # runs reset-prompt; replacing RPROMPT with '' hid the duplicate-menu bug.
     s.send('print -l -- filler-{01..30}\r', .3)
 
-    def one_menu(count, first=1):
+    def one_menu(count, first=0):
         rows = listed(s)
         numbers = [int(text[:2]) for _, text in rows]
         assert numbers == list(range(first, first+count)), ('duplicate/stale screen menu', numbers)
         for y, text in rows:
             assert {s.screen.buffer[y][x].fg for x, ch in enumerate(text) if ch != ' '} == {
-                FG_BG_256[246], FG_BG_256[71]}, ('menu brightness changed', text)
+                FG_BG_256[246], '5f9f5f'}, ('menu brightness changed', text)
         s.send(b'\x18!', .03)
         post = (s.home/'live-postdisplay').read_text()
-        assert len(re.findall(r'(?m)^\d\d ', post)) == count, ('duplicate POSTDISPLAY menu', post)
+        assert len(re.findall(r'(?m)^(?: [0-9]|[1-9]\d) ', post)) == count, ('duplicate POSTDISPLAY menu', post)
         highlights = (s.home/'live-highlights').read_text().splitlines()
         owned = [entry for entry in highlights if 'memo=easyCmd' in entry]
         assert len(owned) == len(set(owned)), 'redraw accumulated duplicate highlights'
@@ -2287,7 +2391,7 @@ def native_prompt_menu(s):
     one_menu(10)
     s.snapshot('one-cd-menu-with-native-ys-and-vi-right-prompt')
     assert (s.home/'live-buffer').read_text() == 'cd \n'
-    s.send(b'\x1b[B'*10, .15)
+    s.send(b'\x1b[B'*11, .15)
     one_menu(min(20, s.rows-4))
     s.send(b'\x07', .1)
     assert not listed(s), 'dismissal left a menu behind'
@@ -2333,6 +2437,88 @@ def prompt_work(s):
 
 run('native prompt: edits skip redundant prompt work but real vi transitions refresh',
     'omz', PROMPT_COUNTER, prompt_work)
+
+COMPAT_STATE = r'''
+FUNCNEST=80
+typeset -gi _ec_other_redraw_calls=0
+_ec_other_redraw() { (( ++_ec_other_redraw_calls )); return 0; }
+add-zle-hook-widget line-pre-redraw _ec_other_redraw
+_ec_compat_probe() {
+  print -rl -- "$KEYMAP" "$VI_KEYMAP" "$REGION_ACTIVE" "$BUFFER" "$_ec_other_redraw_calls" "$FUNCNEST" > $HOME/compat-state
+}
+zle -N easyCmd-test-compat _ec_compat_probe
+_ec_compat_bind() {
+  local map
+  for map in easyCmd-map-main easyCmd-map-viins easyCmd-map-vicmd; do
+    bindkey -M "$map" '^X!' easyCmd-test-compat 2>/dev/null
+  done
+  return 0
+}
+add-zle-hook-widget line-pre-redraw _ec_compat_bind
+'''
+
+
+def compat_state(s):
+    s.send(b'\x18!', .05)
+    assert b'maximum nested' not in s.raw, 'hook dispatcher recursively called itself'
+    state = (s.home/'compat-state').read_text().splitlines()
+    assert state[5] == '80', 'compatibility code changed FUNCNEST'
+    assert int(state[4]) > 0, 'another registered redraw hook was discarded'
+    return state
+
+
+def compat_typing(s):
+    for ch in 'ls':s.send(ch, .07)
+    assert compat_state(s)[3] == 'ls'
+    clean(s, 'record MANUAL')
+    assert len(listed(s)) == 10
+    s.send(b'\x1b[B', .1)
+    assert compat_state(s)[3] == 'record MANUAL'
+    s.send(b'\x07', .1)
+    assert not listed(s)
+    state = compat_state(s)
+    assert state[3] == 'record MANUAL'
+    assert not state[1].startswith('easyCmd-map-'), 'private keymap leaked into vi prompt'
+    # Repeated loading must not recreate the dispatcher cycle or wrap vi hooks again.
+    for _ in range(2):
+        clean(s, 'source $HOME/easyCmd.zsh')
+        s.send(b'\r', .3)
+        s.send('ls', .1)
+        assert compat_state(s)[3] == 'ls'
+    assert 'easyCmd-map-' not in '\n'.join(s.screen.display)
+    assert not re.search(rb'(read-only|bad pattern|parse error|maximum nested)', s.raw)
+    return {'checks': ['paced ls input', 'history menu', 'native gray suggestion',
+                       'other hooks retained', 'FUNCNEST unchanged', 'repeated source', 'native vi indicator']}
+
+
+run('compat: current vi redraw with legacy syntax highlighting does not recurse',
+    'omz', COMPAT_STATE, compat_typing, native_prompt=True)
+
+
+def compat_visual(s):
+    s.send('echo hello', .15)
+    for key, mode, region, shape in [(b'\x1b', 'vicmd', '0', b'2'),
+                                     ('v', 'visual', '1', b'4'),
+                                     ('v', 'vicmd', '0', b'2'),
+                                     ('i', None, '0', b'6')]:
+        s.send(key, .2)
+        state = compat_state(s)
+        assert state[1] == mode if mode else state[1] in ('main', 'viins')
+        assert state[2] == region, state
+        assert re.findall(rb'\x1b\[(\d+) q', s.raw)[-1] == shape, 'wrong native vi cursor shape'
+        assert state[3] == 'echo hello'
+    return {'checks': ['Esc enters normal mode', 'v enters visual selection',
+                       'v restores normal cursor', 'i restores insert cursor', 'input unchanged']}
+
+
+run('compat: visual selection and cursor restoration keep new vi-mode behavior',
+    'omz', COMPAT_STATE+r'''
+VI_MODE_SET_CURSOR=true
+VI_MODE_CURSOR_NORMAL=2
+VI_MODE_CURSOR_INSERT=6
+VI_MODE_CURSOR_VISUAL=4
+''', compat_visual, native_prompt=True)
+
 
 report = {
     'plugin': PLUGIN,

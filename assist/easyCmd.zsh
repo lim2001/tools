@@ -4,7 +4,7 @@
 # 空输入时首次按方向键打开最近历史；原查询保持到用户编辑为止。
 # PageUp/PageDown 逐条调取较旧/较新的原生历史到输入行。
 # Tab/→ 默认保留输入行原有补全；先按 ↑/↓ 选择历史项后，Tab/→ 才填该项。
-# Alt-1..9 填当前窗口第 N 行；Ctrl-G 收起；主动选择后回车执行该项，
+# Alt-0..9 直接执行当前窗口从 0 数起的对应行；Ctrl-G 收起；主动选择后回车执行该项，
 # 未主动选择或已返回输入行编辑时，回车只执行 BUFFER。
 # 左键单击填入并保留原菜单；回车执行，或在同一项上双击直接执行一次。
 # Esc、viins、emacs、main、vicmd 的原生绑定均不改写。
@@ -22,8 +22,8 @@
 # 完整历史缓存后台构建；就绪后原子更新，不改动正在编辑的文字和选中项。
 
 [[ -o interactive && -o zle ]] || return 0
-(( ${_EASYCMD_VERSION:-0} >= 32 )) && return 0
-typeset -g _EASYCMD_VERSION=32
+(( ${_EASYCMD_VERSION:-0} >= 39 )) && return 0
+typeset -g _EASYCMD_VERSION=39
 zmodload zsh/parameter
 zmodload zsh/zleparameter
 zmodload zsh/zselect
@@ -595,9 +595,20 @@ _easyCmd_compose() {
   emulate -L zsh
   _easyCmd_detach
   (( PENDING || KEYS_QUEUED_COUNT )) && [[ $1 != mouse ]] && return 0
+  # 摘掉菜单后，恢复的原生建议也需要灰字范围；旧版语法高亮可能已清除此范围。
+  if [[ -n $POSTDISPLAY ]] &&
+      (( ${+functions[_easyCmd_original_suggest_highlight]} &&
+         ${+functions[_zsh_autosuggest_highlight_reset]} )); then
+    _zsh_autosuggest_highlight_reset
+    _easyCmd_original_suggest_highlight
+  fi
   _easyCmd_update
   (( ${#_easyCmd_shown} )) || { _easyCmd_mouse_off; return 0; }
   local line row colour number REPLY
+  local -i selected=0
+  if (( _easyCmd_engaged || _easyCmd_mouse_pressed || (_easyCmd_pinned && ! _easyCmd_preview) )); then
+    selected=$_easyCmd_hover
+  fi
   # 旧版 ZLE 遇到重复 fg 会停止解析；先移除选中行前景，再设置匹配字颜色。
   local -a hover_match_base=("${(@s:,:)EASYCMD_COLOR_HOVER}")
   [[ ,$EASYCMD_COLOR_HOVER_MATCH, == *,fg=*,* ]] &&
@@ -611,7 +622,7 @@ _easyCmd_compose() {
     POSTDISPLAY=$_easyCmd_preview_suffix
     region_highlight+=("${#BUFFER} $(( ${#BUFFER} + ${#POSTDISPLAY} )) $EASYCMD_COLOR_PREVIEW, memo=easyCmd")
   fi
-  number=$(( _easyCmd_top + ${#_easyCmd_shown} - 1 ))
+  number=$(( _easyCmd_top + ${#_easyCmd_shown} - 2 ))
   digits=${#number}
   (( digits < 2 )) && digits=2
   prefix=$(( digits + 1 ))
@@ -624,20 +635,21 @@ _easyCmd_compose() {
     if (( ${(m)#line} > limit - prefix )); then
       line="${(mr:$((limit - prefix - 1)):)line}…"
     fi
-    row="${(l:digits::0:)index} $line"
+    number=$(( index - 1 ))
+    row="${(l:digits:: :)number} $line"
     row=${(mr:limit:)row}
     off=$(( ${#BUFFER} + ${#POSTDISPLAY} + ${#_easyCmd_suffix} + 1 ))
     _easyCmd_suffix+=$'\n'$row
     # 显式正文色可覆盖建议插件残留的灰字区域，避免菜单先亮后暗。
     colour="$EASYCMD_COLOR_TEXT,bg=default"
-    (( index == _easyCmd_hover )) && colour=$EASYCMD_COLOR_HOVER
+    (( index == selected )) && colour=$EASYCMD_COLOR_HOVER
     # 5.8 会把 memo 当成最后一个样式值的一部分；逗号先结束该值。
     region_highlight+=("$off $((off + ${#row})) $colour, memo=easyCmd")
     _easyCmd_hits=()
     # 绘制只需要命中位置；候选按时间排序，不重复计算已经不用的分数维度。
     (( ${#_easyCmd_qchr} )) && _easyCmd_score "$_easyCmd_shown[i]" span-only
     colour=$EASYCMD_COLOR_MATCH
-    (( index == _easyCmd_hover )) && colour=$hover_match
+    (( index == selected )) && colour=$hover_match
     run=0 end=0
     for pos in "${_easyCmd_hits[@]}" 0; do
       if (( pos != end + 1 || pos > ${#line} )); then
@@ -715,6 +727,8 @@ _easyCmd_call() {
       _easyCmd_preview=0
     fi
     if [[ $BUFFER != "$ec_before_buffer" ]]; then
+      # 建议插件在还有按键排队时可能保留旧后缀，清空输入后不应再显示或接受它。
+      [[ -n $BUFFER ]] || POSTDISPLAY=''
       _easyCmd_pinned=0
       _easyCmd_preview=0
       if (( _easyCmd_recent )); then
@@ -736,28 +750,31 @@ _easyCmd_key() {
   _easyCmd_mouse_reset
   emulate -L zsh
   local action=${WIDGET#easyCmd-}
-  local -i idx opening=0
+  local -i idx
   _easyCmd_detach
+  # 空输入第一次按 → 与 ↓ 一样预览最近历史；已有选择时 → 仍确认该项。
+  if [[ $action == right && -z $BUFFER ]] && (( ! _easyCmd_recent && ! _easyCmd_pinned )); then
+    action=down
+  fi
   if [[ $action == up || $action == down ]]; then
     if (( _easyCmd_closed )) || { [[ -z $BUFFER ]] && (( ! _easyCmd_recent && ! _easyCmd_pinned )); }; then
       [[ -z $BUFFER ]] && _easyCmd_recent=1
       _easyCmd_closed=0
       _easyCmd_query=$'\0'
-      opening=1
     fi
   fi
   _easyCmd_update
-  # 默认青色行只是预览；主动选择后 Tab/→ 填入，Enter 填入并执行。
+  # 主动选择后 Tab/→ 填入，Enter 填入并执行。
   if (( ${#_easyCmd_shown} )) &&
      { [[ $action != tab && $action != right && $action != enter ]] || (( _easyCmd_engaged )); }; then
     case $action in
       up|down)
-        if (( ! opening )); then
-          if [[ $action == up ]]; then
-            (( _easyCmd_hover > 1 )) && (( --_easyCmd_hover ))
-          else
-            (( _easyCmd_hover < ${#_easyCmd_result} )) && (( ++_easyCmd_hover ))
-          fi
+        if (( ! _easyCmd_engaged && ! _easyCmd_pinned )); then
+          _easyCmd_hover=$_easyCmd_top
+        elif [[ $action == up ]]; then
+          (( _easyCmd_hover > 1 )) && (( --_easyCmd_hover ))
+        else
+          (( _easyCmd_hover < ${#_easyCmd_result} )) && (( ++_easyCmd_hover ))
         fi
         # 方向键只改选择；真实文字及编辑位置始终保留，灰字由 POSTDISPLAY 绘制。
         (( _easyCmd_preview )) || _easyCmd_saved_suggestion=$POSTDISPLAY
@@ -769,12 +786,16 @@ _easyCmd_key() {
       cancel) _easyCmd_dismiss ;;
       tab|right|enter|pick-*)
         idx=$_easyCmd_hover
-        [[ $action == pick-* ]] && idx=$(( _easyCmd_top + ${action#pick-} - 1 ))
+        [[ $action == pick-* ]] && idx=$(( _easyCmd_top + ${action#pick-} ))
         if (( idx >= _easyCmd_top && idx < _easyCmd_top + ${#_easyCmd_shown} )); then
           BUFFER=$_easyCmd_result[idx]
           CURSOR=${#BUFFER}
           POSTDISPLAY=''
           _easyCmd_dismiss
+          if [[ $action == pick-* ]]; then
+            _easyCmd_native_key $'\r'
+            return $?
+          fi
         fi ;;
     esac
     # 回车继续调用原来的绑定；填入、收起已完成，原生接受部件只执行一次。
@@ -1102,7 +1123,7 @@ _easyCmd_make_map() {
   bindkey -M "$map" '^M' easyCmd-enter
   bindkey -M "$map" '^J' easyCmd-enter
   bindkey -M "$map" '^G' easyCmd-cancel
-  for key in {1..9}; do bindkey -M "$map" "\e$key" easyCmd-pick-$key; done
+  for key in {0..9}; do bindkey -M "$map" "\e$key" easyCmd-pick-$key; done
   bindkey -M "$map" '\e[<' easyCmd-mouse
   bindkey -M "$map" '\e[?' easyCmd-cursor-report
   _easyCmd_maps[$base]=$map
@@ -1194,7 +1215,55 @@ _easyCmd_suggest_highlight() {
   return 0
 }
 
+# 旧语法高亮会包装 add-zle-hook-widget 的分发器；再次注册钩子时，
+# zsh 5.8 会把该包装器保存进它自己的回调列表，形成 dispatcher -> wrapper -> dispatcher。
+# 只移除目标已证实为同一个分发器的旧包装入口；保留实际插件回调及原生编辑部件。
+_easyCmd_hook_compat() {
+  emulate -L zsh
+  local hook entry widget original fn
+  local -a entries keep words
+  for hook in zle-line-pre-redraw zle-line-init zle-line-finish zle-keymap-select; do
+    zstyle -a "$hook" widgets entries || continue
+    keep=()
+    for entry in "${entries[@]}"; do
+      widget=${entry#*:}
+      if [[ $widget == user:_zsh_highlight_widget_* ]]; then
+        fn=${widget#user:}
+        original=${fn#_zsh_highlight_widget_}
+        words=("${(@z)functions[$fn]}")
+        if (( ${#words} == 4 )) && [[ $words[1] == _zsh_highlight_call_widget &&
+            ${(Q)words[2]} == "$original" && ${widgets[$original]-} == "user:azhw:$hook" ]]; then
+          continue
+        fi
+      fi
+      keep+=("$entry")
+    done
+    (( ${#keep} == ${#entries} )) || zstyle "$hook" widgets "${keep[@]}"
+  done
+  # OMZ 的回调应看到真实编辑模式；私有键表只是同一模式的按键代理。
+  # 函数级代理保留原回调、提示符和光标逻辑，不改用户的 Esc/viins 绑定。
+  if (( ${+functions[zle-keymap-select]} )) &&
+      [[ $functions[zle-keymap-select] == *'_vi-mode-should-reset-prompt'* &&
+         $functions[zle-keymap-select] != *'_easyCmd_vi_hook'* ]]; then
+    functions[_easyCmd_original_vi_keymap]=$functions[zle-keymap-select]
+    functions[zle-keymap-select]='_easyCmd_vi_hook _easyCmd_original_vi_keymap "$@"'
+  fi
+  if (( ${+functions[_vi-mode-zle-line-pre-redraw]} )) &&
+      [[ $functions[_vi-mode-zle-line-pre-redraw] == *'REGION_ACTIVE'* &&
+         $functions[_vi-mode-zle-line-pre-redraw] == *'_vi-mode-set-cursor-shape-for-keymap'* &&
+         $functions[_vi-mode-zle-line-pre-redraw] != *'_easyCmd_vi_hook'* ]]; then
+    functions[_easyCmd_original_vi_redraw]=$functions[_vi-mode-zle-line-pre-redraw]
+    functions[_vi-mode-zle-line-pre-redraw]='_easyCmd_vi_hook _easyCmd_original_vi_redraw "$@"'
+  fi
+}
+
+_easyCmd_vi_hook() {
+  local -h KEYMAP=${KEYMAP#easyCmd-map-}
+  "$@"
+}
+
 _easyCmd_precmd() {
+  _easyCmd_hook_compat
   _easyCmd_preview=0
   _easyCmd_preview_suffix=''
   _easyCmd_pinned=0
@@ -1220,7 +1289,7 @@ _easyCmd_precmd() {
 
 () {
   local action
-  for action in up down right tab enter cancel pick-{1..9}; do
+  for action in up down right tab enter cancel pick-{0..9}; do
     zle -N easyCmd-$action _easyCmd_key
   done
   zle -N easyCmd-history-up _easyCmd_history_key
@@ -1235,6 +1304,7 @@ _easyCmd_precmd() {
   zmodload zsh/terminfo
   add-zsh-hook precmd _easyCmd_precmd
   add-zsh-hook zshexit _easyCmd_refresh_close
+  _easyCmd_hook_compat
   # 私有包装器必须在 autosuggestions 外层，建议插件只包装被委托的原生部件。
   if (( ${+ZSH_AUTOSUGGEST_IGNORE_WIDGETS} )); then
     ZSH_AUTOSUGGEST_IGNORE_WIDGETS+=( 'easyCmd-*' 'easyCmd-*' '_easyCmd_*' )

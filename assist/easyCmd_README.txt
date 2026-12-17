@@ -26,15 +26,16 @@ load_easyCmd.zsh 是自动加载入口，不需要用户单独执行。
 逐字搜索使用按顺序消费字符的匹配方式，避免重复字符造成通配符回溯卡顿。
 菜单绘制只计算命中位置；紧凑模糊匹配预算不限制连续子串结果或历史搜索范围。
 内部键表切换不再让 vi-mode 每个按键重算提示符，真实 vi 模式切换保持原有刷新。
-空输入按 ↑/↓ 显示最近历史；不统计使用频次。
-↑/↓ 选择，真实输入和光标保留，未确认的候选以灰字预览。
+空输入按 ↑/↓ 或首次按 → 显示最近历史，并灰字预览第一条。
+输入时列表默认没有选中项。第一次按 ↓ 选择第一条，真实输入和光标保留，候选以灰字预览。
 Tab/→ 确认候选；主动选择后 Enter 执行候选，否则执行真实输入。
+列表从 0 编号。Alt+0 到 Alt+9 直接执行当前可见列表从 0 数起的对应行。滚动后 Alt+0 仍执行第一条可见命令。
 鼠标单击填入但不执行，列表保留供再次选择；回车执行，或双击同一项直接执行。
 双击默认间隔 400 毫秒，需在同一位置附近；编辑、切换条目或收起菜单会取消连续点击。
 Ctrl-G 收起菜单。
 初始 10 行，第 11 条扩展至最多 20 行，此后滚动；小终端按可用高度显示。
 PageUp/PageDown 调取原生历史；Esc 保持原生 vi 行为。
-未选择菜单时 Tab/→ 保持用户原有的补全行为。
+已有输入且未选择菜单时，Tab/→ 保持用户原有的补全行为。
 
 复制与粘贴（Terminator）
 可选区域鼠标插件：将 easyCmd_terminator.py 复制到 ~/.config/terminator/plugins/，
@@ -61,11 +62,14 @@ EASYCMD_COLOR_HOVER=bg=23,fg=255
 EASYCMD_COLOR_PREVIEW=fg=8
 黑底终端低亮度配色示例（正文和匹配字在选择前后保持相同颜色）：
 EASYCMD_COLOR_TEXT=fg=246
-EASYCMD_COLOR_MATCH=fg=71,bold
+EASYCMD_COLOR_MATCH=fg=#5f9f5f
 EASYCMD_COLOR_HOVER=bg=235,fg=246
-EASYCMD_COLOR_HOVER_MATCH=fg=71,bold
+EASYCMD_COLOR_HOVER_MATCH=fg=#5f9f5f
 诊断命令：easyCmd-diag
 
 当前运行环境是 zsh，不能直接 source 到 Bash。
 从旧名称升级时，安装器替换常见旧加载行；当前窗口加载新版会清理旧钩子。
 旧 HIST_FUZZY_* 配置会在升级时迁移到 EASYCMD_*；新配置请使用 EASYCMD_*。
+
+兼容性：支持新版 Oh My Zsh vi-mode 的重绘回调与旧版语法高亮并用。
+自动修复旧高亮包装器造成的回调循环，并向 vi-mode 传递真实编辑模式，保留可视选择的光标恢复行为。
