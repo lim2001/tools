@@ -22,8 +22,8 @@
 # 完整历史缓存后台构建；就绪后原子更新，不改动正在编辑的文字和选中项。
 
 [[ -o interactive && -o zle ]] || return 0
-(( ${_EASYCMD_VERSION:-0} >= 39 )) && return 0
-typeset -g _EASYCMD_VERSION=39
+(( ${_EASYCMD_VERSION:-0} >= 41 )) && return 0
+typeset -g _EASYCMD_VERSION=41
 zmodload zsh/parameter
 zmodload zsh/zleparameter
 zmodload zsh/zselect
@@ -515,14 +515,14 @@ _easyCmd_detach() {
   return 0
 }
 
-# 前缀匹配只预览未输入部分；模糊匹配另显完整候选，不改写真实文字。
+# 前缀匹配只预览未输入部分；其他候选只在列表中显示，由选中背景标识。
 # 调用方用局部 REPLY 接收，供屏幕高度计算与实际绘制使用同一段文本。
 _easyCmd_preview_text() {
   local command=$_easyCmd_result[_easyCmd_hover]
   if [[ $command == "$BUFFER"* ]]; then
     REPLY=${command#"$BUFFER"}
   else
-    REPLY="  → $command"
+    REPLY=''
   fi
 }
 
@@ -1116,8 +1116,14 @@ _easyCmd_make_map() {
     _easyCmd_maps[$base]=$map
     return 0
   fi
-  for key in $'\e[A' $'\eOA'; do bindkey -M "$map" "$key" easyCmd-up; done
-  for key in $'\e[B' $'\eOB'; do bindkey -M "$map" "$key" easyCmd-down; done
+  # 接管终端声明的上下键，以及 SSH 客户端可能发送的常见变体。
+  # 只接管转义序列，避免部分旧终端的单字符能力覆盖 Enter 等编辑键。
+  for key in $'\e[A' $'\eOA' $'\e[1A' "${terminfo[kcuu1]-}"; do
+    [[ $key == $'\e'?* ]] && bindkey -M "$map" "$key" easyCmd-up
+  done
+  for key in $'\e[B' $'\eOB' $'\e[1B' "${terminfo[kcud1]-}"; do
+    [[ $key == $'\e'?* ]] && bindkey -M "$map" "$key" easyCmd-down
+  done
   for key in $'\e[C' $'\eOC'; do bindkey -M "$map" "$key" easyCmd-right; done
   bindkey -M "$map" '^I' easyCmd-tab
   bindkey -M "$map" '^M' easyCmd-enter

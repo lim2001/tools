@@ -129,7 +129,7 @@ class XtermScreen:
 
 
 class Session:
-    def __init__(self, rc, cols=100, rows=24, plugin=None, cpr=True):
+    def __init__(self, rc, cols=100, rows=24, plugin=None, cpr=True, terminal_env=None):
         self.home = Path(tempfile.mkdtemp(prefix="case-", dir=ARTIFACTS))
         (self.home / ".zshrc").write_text(rc + r"""
 # Wait for ZLE, not a fixed startup delay: Ctrl-C must never interrupt .zshrc.
@@ -155,6 +155,7 @@ add-zle-hook-widget line-init _ec_test_ready
             env = {"HOME": str(self.home), "ZDOTDIR": str(self.home),
                    "PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "xterm-256color",
                    "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "SHELL": "/usr/bin/zsh"}
+            env.update(terminal_env or {})
             os.execve("/usr/bin/zsh", ["zsh", "-d", "-i"], env)
         self.pid, self.fd = pid, fd
         self.replies = []
@@ -476,7 +477,7 @@ for mode in (() if args.focused or args.mouse_only or args.history_only or args.
         print(('PASS' if result['pass'] else 'FAIL') + f' {mode} {cols}x24', flush=True)
 
 edge_results=[]
-def run(name, mode, extra, test, cols=100, rows=24, cpr=True, native_prompt=False):
+def run(name, mode, extra, test, cols=100, rows=24, cpr=True, native_prompt=False, terminal_env=None):
     if args.case and args.case not in name:
         return
     if args.async_only and not name.startswith('async:'):
@@ -497,7 +498,7 @@ def run(name, mode, extra, test, cols=100, rows=24, cpr=True, native_prompt=Fals
         return
     if args.focused and not name.startswith(('native keys:', 'Enter selection:')):
         return
-    s=Session(config(mode,extra,native_prompt=native_prompt), cols=cols, rows=rows, plugin=PLUGIN, cpr=cpr)
+    s=Session(config(mode,extra,native_prompt=native_prompt), cols=cols, rows=rows, plugin=PLUGIN, cpr=cpr, terminal_env=terminal_env)
     try:
         detail=test(s)
         assert not re.search(rb'(command not found|read-only|bad pattern|parse error|maximum nested|incompatible keymap)', s.raw)
@@ -1401,6 +1402,33 @@ for mode in ('vi', 'emacs', 'omz'):
         run(f'history keys: empty arrows show recent history, {mode}, {cols} columns',
             mode, RECENT_HISTORY, recent_menu, cols=cols)
 
+def ssh_arrows(s):
+    s.send('record MANUAL')
+    original = listed(s)
+    assert len(original) == 10
+    for key, index in [(b'\x1bB', 0), (b'\x1b[1B', 1), (b'\x1b[1A', 0),
+                       (b'\x1bOB', 1), (b'\x1bA', 0), (b'\x1b[B', 1)]:
+        s.send(key)
+        assert probe(s) == 'record MANUAL', 'arrow fell through to native history'
+        assert listed(s) == original
+        assert s.snapshot(f'ssh-arrow-{index}')['selected_rows'] == [original[index][0]]
+    s.send(b'\x1b[5~')
+    assert probe(s) == 'record MANUAL-15' and not listed(s)
+
+
+# Exercise a terminal which advertises arrow sequences beyond the common CSI/SS3 forms.
+if shutil.which('tic') and (not args.case or args.case in 'native keys: SSH terminal arrows navigate the easyCmd menu'):
+    ssh_terminfo = ARTIFACTS/'ssh-terminfo'
+    ssh_terminfo.mkdir()
+    subprocess.run(['tic', '-o', str(ssh_terminfo), '/dev/stdin'],
+                   input=r"""easycmd-ssh|easyCmd SSH test terminal,
+    kcuu1=\EA, kcud1=\EB, use=xterm-256color,
+""", text=True, check=True)
+    run('native keys: SSH terminal arrows navigate the easyCmd menu',
+        'omz', 'print -rs -- \'record MANUAL-15\'\n', ssh_arrows, terminal_env={
+            'TERM': 'easycmd-ssh', 'TERMINFO': str(ssh_terminfo), 'SSH_TTY': '/dev/pts/test'})
+
+
 def recent_right(s):
     for key in (b'\x1b[C', b'\x1bOC'):
         clean(s, '')
@@ -1672,7 +1700,7 @@ def ghost(s, command, typed='', cursor=None):
     assert int((s.home/'state').read_text().split()[0]) == cursor
     y = s.screen.cursor.y
     assert s.screen.cursor.x == 4+cursor
-    suffix = command[len(typed):] if command.startswith(typed) else '  → '+command
+    suffix = command[len(typed):] if command.startswith(typed) else ''
     assert s.screen.display[y].rstrip() == ('hf> '+typed+suffix).rstrip()
     assert all(s.screen.buffer[y][x].fg in ('brightblack','808080')
                for x in range(4+len(typed),4+len(typed+suffix))), 'preview is not gray'
@@ -1948,13 +1976,30 @@ def preserve_mouse(s):
 run('preview: preserve clicked input during later arrow navigation; mouse can reselect',
     'omz',SCROLL_HISTORY,preserve_mouse)
 
+def directory_preview(s):
+    s.send('cd ')
+    s.send(b'\x1b[B')
+    ghost(s, 'cd disk', 'cd ')
+    s.send(b'\x1b[B')
+    ghost(s, 'builtin cd disk', 'cd ')
+    assert s.snapshot('directory-non-prefix')['selected_rows'] == [listed(s)[1][0]]
+    s.send(b'\t')
+    assert probe(s) == 'builtin cd disk' and not listed(s)
+
+
+run('preview: cd shows only a true suffix and non-prefix stays in the menu',
+    'omz', "fc -p $HOME/cd-preview-history 100\nmkdir disk\n"
+    "print -rs -- 'builtin cd disk'\nprint -rs -- 'cd disk'\n", directory_preview)
+
+
 def preserve_unicode(s):
     s.send('中文')
     s.send(b'\x1b[B')
     assert probe(s)=='中文'
     assert int((s.home/'state').read_text().split()[0])==2
     assert s.screen.cursor.x==8
-    assert s.screen.display[s.screen.cursor.y].startswith('hf> 中文  → record 中文')
+    assert s.screen.display[s.screen.cursor.y].rstrip() == 'hf> 中文'
+    assert s.snapshot('unicode-selection')['selected_rows'] == [listed(s)[0][0]]
     s.snapshot('unicode-query-with-separate-gray-preview')
     s.send('路径')
     assert probe(s)=='中文路径'
