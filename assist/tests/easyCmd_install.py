@@ -120,6 +120,37 @@ def missing(p):
     assert not (p/'.zshrc').exists() and not (p/'.local').exists()
 check('missing-zsh-reported-without-changes',missing)
 
+def dependency_bootstrap(p):
+    stub = p/'bin'
+    stub.mkdir()
+    for name in ('dirname', 'mkdir', 'mktemp', 'rm', 'cp', 'cat', 'awk', 'cmp', 'chmod', 'mv', 'ln'):
+        (stub/name).symlink_to(shutil.which(name))
+    apt = stub/'apt-get'
+    apt.write_text('''#!/bin/bash
+printf '%s\n' "$*" >> "$HOME/apt.log"
+case "$*" in
+    update) exit "${APT_UPDATE_STATUS:-0}" ;;
+    'install -y zsh') ln -s "$REAL_ZSH" "$HOME/bin/zsh" ;;
+    *) exit 2 ;;
+esac
+''')
+    sudo = stub/'sudo'
+    sudo.write_text('#!/bin/bash\n[[ $1 == -- ]] || exit 2\nshift\nexec "$@"\n')
+    for program in (apt, sudo):
+        program.chmod(0o755)
+    e = env(p, REAL_ZSH=ZSH, APT_UPDATE_STATUS='1')
+    e['PATH'] = str(stub)
+    install(p, environ=e, success=False)
+    assert not (p/'.zshrc').exists()
+    assert not (p/'.local').exists()
+    assert (p/'apt.log').read_text() == 'update\n'
+    e.pop('APT_UPDATE_STATUS')
+    install(p, environ=e)
+    install(p, environ=e)
+    assert (p/'apt.log').read_text().splitlines() == ['update', 'update', 'install -y zsh']
+    assert (p/'.zshrc').read_text().count('# >>> easyCmd >>>') == 1
+check('apt-installs-missing-zsh-once-and-failure-leaves-config-untouched',dependency_bootstrap)
+
 def gui(p):
     stub=p/'bin';stub.mkdir()
     terminal=stub/'x-terminal-emulator'
@@ -187,7 +218,7 @@ def pty_start(p,interactive_install=False,legacy_options=False):
             assert time.monotonic()<deadline,bytes(raw)[-2000:]
             read(.05)
         read(.1)
-        assert probe()[1][1]=='41'
+        assert probe()[1][1]=='43'
         send('record DEMO');send(b'\x1b[B'*11)
         typed,state=probe()
         assert typed=='record DEMO' and state[0]=='11', (typed,state)

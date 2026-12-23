@@ -22,8 +22,8 @@
 # 完整历史缓存后台构建；就绪后原子更新，不改动正在编辑的文字和选中项。
 
 [[ -o interactive && -o zle ]] || return 0
-(( ${_EASYCMD_VERSION:-0} >= 41 )) && return 0
-typeset -g _EASYCMD_VERSION=41
+(( ${_EASYCMD_VERSION:-0} >= 43 )) && return 0
+typeset -g _EASYCMD_VERSION=43
 zmodload zsh/parameter
 zmodload zsh/zleparameter
 zmodload zsh/zselect
@@ -1268,6 +1268,70 @@ _easyCmd_vi_hook() {
   "$@"
 }
 
+# 在新开的本地图形终端检查到期的文章打开计划。
+_easyCmd_article_on_start() {
+  emulate -L zsh
+  setopt extendedglob
+  add-zsh-hook -d precmd _easyCmd_article_on_start
+  [[ ${EASYCMD_OPEN_ARTICLE:-1} != 0 && -t 0 && -t 1 && -n ${DISPLAY-} &&
+     -z ${SSH_CONNECTION-}${SSH_CLIENT-}${SSH_TTY-} ]] || return 0
+  (( $+commands[xprop] && $+commands[flock] )) || return 0
+  local dir=$HOME/.local/share/easyCmd installed_at
+  [[ -f $dir/installed-at && ! -e $dir/article-disabled ]] || return 0
+  IFS= read -r installed_at < "$dir/installed-at" || return 0
+  [[ $installed_at == <-> && ${#installed_at} -le 12 ]] || return 0
+  (( EPOCHSECONDS - 10#$installed_at >= 10 * 86400 )) || return 0
+
+  (
+    # 多个终端同时启动时，只允许一个检查窗口并打开文章。
+    command flock -n 9 || exit 0
+    [[ ! -e $dir/article-disabled ]] || exit 0
+    local -a days=(10 30 60)
+    local opened=0 last_open=0 pending
+    if [[ -e $dir/article-opened ]]; then
+      # v42 使用空文件标记首次打开。
+      if [[ -f $dir/article-opened && ! -s $dir/article-opened ]]; then
+        opened=1
+      else
+        read -r opened last_open < "$dir/article-opened" || exit 0
+        [[ $opened == [1-3] && $last_open == <-> && ${#last_open} -le 12 ]] || exit 0
+      fi
+    fi
+    (( opened < ${#days} && EPOCHSECONDS - 10#$installed_at >= days[opened+1] * 86400 )) || exit 0
+    # 长期未开终端时，避免多个已到期的计划接连触发。
+    (( EPOCHSECONDS - 10#$last_open >= 86400 )) || exit 0
+    local windows window class browser
+    local url=https://blog.csdn.net/lim2001/article/details/171562392
+    local -a browser_args
+    windows=$(command xprop -root _NET_CLIENT_LIST) || exit 0
+    for window in ${=windows}; do
+      window=${window%,}
+      [[ $window == 0x[[:xdigit:]]## ]] || continue
+      class=$(command xprop -id "$window" WM_CLASS) || continue
+      browser_args=()
+      case ${class:l} in
+        *\"firefox\"*|*\"firefox-esr\"*) browser=firefox; browser_args=(--new-tab)
+          (( $+commands[firefox] )) || browser=firefox-esr ;;
+        *\"google-chrome\"*) browser=google-chrome ;;
+        *\"chromium\"*|*\"chromium-browser\"*) browser=chromium
+          (( $+commands[chromium] )) || browser=chromium-browser ;;
+        *\"brave-browser\"*) browser=brave-browser ;;
+        *\"microsoft-edge\"*) browser=microsoft-edge ;;
+        *) continue ;;
+      esac
+      (( ${+commands[$browser]} )) || continue
+      pending=$(command mktemp "$dir/.article-opened.XXXXXX") || exit 0
+      if command "$browser" "${browser_args[@]}" "$url" 9>&- &&
+          print -r -- "$(( opened + 1 )) $EPOCHSECONDS" > "$pending"; then
+        command mv -f -- "$pending" "$dir/article-opened"
+      fi
+      command rm -f -- "$pending"
+      exit 0
+    done
+  ) </dev/null >/dev/null 2>&1 9>"$dir/article.lock" &!
+  return 0
+}
+
 _easyCmd_precmd() {
   _easyCmd_hook_compat
   _easyCmd_preview=0
@@ -1309,6 +1373,7 @@ _easyCmd_precmd() {
   add-zle-hook-widget keymap-select _easyCmd_select
   zmodload zsh/terminfo
   add-zsh-hook precmd _easyCmd_precmd
+  add-zsh-hook precmd _easyCmd_article_on_start
   add-zsh-hook zshexit _easyCmd_refresh_close
   _easyCmd_hook_compat
   # 私有包装器必须在 autosuggestions 外层，建议插件只包装被委托的原生部件。

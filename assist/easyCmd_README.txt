@@ -1,20 +1,33 @@
 easyCmd — zsh 实时历史命令菜单
 
 安装 / 复制到其他电脑
-1. 将 easyCmd.zsh、load_easyCmd.zsh、install_easyCmd.sh 放在同一文件夹。
-2. 目标电脑先装好 zsh；不需要 Oh My Zsh、Python、Node.js，也不需要联网安装本插件。
-3. 双击 install_easyCmd.sh 并选择“运行”，或在终端执行：
-   bash install_easyCmd.sh
-   若文件管理器把脚本打开成文本，请选择“在终端运行”或使用上面的命令。
-4. 安装器会复制到 ~/.local/share/easyCmd，备份并更新 .zshrc。
-   支持环境变量 ZDOTDIR 指定配置目录；重复安装不会重复添加配置。
-   终端中安装后会进入一个已配置的 zsh；以后打开 zsh 自动启用。
-   不会更改系统默认 Shell。安装前已经打开的其他 zsh 窗口可执行：
-   source "$HOME/.local/share/easyCmd/load_easyCmd.zsh"
+安装脚本使用 Bash 和 Linux 基础工具。easyCmd 运行只需 zsh，Oh My Zsh 可选。
+Ubuntu/Debian 上会检测并自动安装缺少的依赖。依赖齐全时无需 sudo；
+需要安装系统软件时，apt 需要联网，普通用户可能需要输入 sudo 密码。
+其他系统请先用自己的包管理器安装缺少的工具。Python 和 Node.js 仅供开发测试使用。
 
-load_easyCmd.zsh 是自动加载入口，不需要用户单独执行。
-测试目录仅供开发，不需要复制到目标电脑。
-仅安装、不进入新 Shell：bash install_easyCmd.sh --no-shell
+方法一：下载后本地安装（已有 zsh 时可离线）
+1. 下载仓库后进入 assist 目录，或把 easyCmd.zsh、load_easyCmd.zsh、
+   install_easyCmd.sh 放在同一目录。
+2. 在该目录运行：
+   bash install_easyCmd.sh
+   也可双击 install_easyCmd.sh 并选择“运行”或“在终端运行”。
+   缺少 zsh 时会尝试用 apt 补齐。在终端运行时，安装完成后会进入一个配置好的 zsh。
+   只安装可加 --no-shell。
+
+方法二：终端一键在线安装（无需手动下载仓库）
+需要网络。将下面一整行复制到目标电脑的终端执行，SSH 会话也可以：
+
+   bash -c 'set -e; packages=(); command -v zsh >/dev/null || packages+=(zsh); command -v curl >/dev/null || packages+=(curl ca-certificates); if (( ${#packages[@]} )); then command -v apt-get >/dev/null || { echo "请先安装 zsh 和 curl"; exit 1; }; apt=(apt-get); if (( EUID != 0 )); then command -v sudo >/dev/null || { echo "请让管理员安装缺少的依赖"; exit 1; }; apt=(sudo -- apt-get); fi; "${apt[@]}" update; "${apt[@]}" install -y "${packages[@]}"; fi; dir=$(mktemp -d); trap '\''rm -rf -- "$dir"'\'' EXIT; base=https://raw.githubusercontent.com/lim2001/tools/main/assist; for file in install_easyCmd.sh easyCmd.zsh load_easyCmd.zsh; do curl -fsSL --connect-timeout 10 --max-time 60 "$base/$file" -o "$dir/$file"; done; bash "$dir/install_easyCmd.sh" --no-shell'
+
+命令先检查 zsh 和 curl，按需用 apt 补齐。然后从 GitHub 的 main 分支下载三个必要文件，
+下载完成后安装并清理临时文件。
+
+安装器将文件放到 ~/.local/share/easyCmd，并在需要修改时备份
+${ZDOTDIR:-$HOME}/.zshrc。重复安装可更新版本，加载配置只保留一份。
+新开的 zsh 会自动启用。当前窗口已经是 zsh 时可立即加载：
+   source "$HOME/.local/share/easyCmd/load_easyCmd.zsh"
+如果当前窗口用的是 Bash，可运行 zsh 进入配置好的 shell。
 
 使用
 输入时匹配历史；匹配结果统一按最后一次使用的先后排列，最近使用的在前。
